@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useInView, prefersReducedMotion } from '@/hooks/use-in-view';
 import { formatCount } from '@/lib/format';
 
