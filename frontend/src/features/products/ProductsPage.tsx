@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ClipboardCheck, Pencil, PackagePlus, Plus, Search } from 'lucide-react';
+import { ClipboardCheck, Download, Pencil, PackagePlus, Plus, Search, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -22,12 +22,15 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import Pagination from '@/components/Pagination';
 import ProductImage from '@/components/ProductImage';
 import { useAppSelector } from '@/app/hooks';
 import ImageUploadButton from '@/features/products/ImageUploadButton';
+import ImportProductsDialog from '@/features/products/ImportProductsDialog';
 import {
   useAdjustStockMutation,
   useCreateProductMutation,
+  useExportProductsMutation,
   useGetProductsQuery,
   useReceiveStockMutation,
   useSetProductActiveMutation,
@@ -40,8 +43,10 @@ import { formatMoney } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { Product } from '@/types';
 
-const PAGE_SIZE = 20;
+const DEFAULT_PAGE_SIZE = 20;
+const PAGE_SIZES = [10, 20, 50, 100];
 const IMAGE_URL_RE = /^https?:\/\/\S+$/i;
+const ALL = 'all'; // value of the "All branches" option
 
 const STATUS_OPTIONS: { value: ProductStatusFilter; label: string }[] = [
   { value: 'active', label: 'Active' },
@@ -107,7 +112,20 @@ interface StockFormState {
   note: string;
 }
 
-type BranchOption = { id: string; name: string };
+type BranchOption = { id: string; name: string; is_main?: boolean };
+
+/**
+ * Which branch is "main"? Change this one function if your data identifies it differently.
+ * 1) a branch flagged is_main, 2) a branch named "Main", 3) a name containing main/head.
+ * If none matches, the default is "All branches".
+ */
+function findMainBranch(list: BranchOption[]): BranchOption | undefined {
+  return (
+    list.find((b) => b.is_main) ??
+    list.find((b) => b.name.trim().toLowerCase() === 'main') ??
+    list.find((b) => /main|head/i.test(b.name))
+  );
+}
 
 function BranchSelect({
   id,
@@ -156,6 +174,16 @@ function StockBadge({ stock, reorder }: { stock: number; reorder: number }) {
   );
 }
 
+// Works with both error shapes: { error: { message } } (your backend) and { detail } (FastAPI default)
+const errorMessage = (err: unknown) => {
+  const data = (err as { data?: { error?: { message?: string }; detail?: unknown } })?.data;
+  if (data?.error?.message) return data.error.message;
+  const detail = data?.detail;
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail) && detail[0]?.msg) return String(detail[0].msg);
+  return 'Something went wrong. Please try again.';
+};
+
 interface ProductsPageProps {
   /** "/super-admin/products" or "/branch-admin/products": product links are built from it */
   basePath: string;
@@ -163,16 +191,19 @@ interface ProductsPageProps {
 
 export default function ProductsPage({ basePath }: ProductsPageProps) {
   const user = useAppSelector((s) => s.auth.user);
-  // Super admin has no branch_id: sees every branch. Anyone else is tied to their own branch.
-  const branchId = user?.branch_id ?? undefined;
-  const branchLocked = Boolean(branchId);
+  // Super admin has no branch_id and can switch branches. Anyone else is tied to their own branch.
+  const userBranchId = user?.branch_id ?? undefined;
+  const branchLocked = Boolean(userBranchId);
 
   const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<ProductStatusFilter>('active');
   const [lowStock, setLowStock] = useState(false);
+  const [branchFilter, setBranchFilter] = useState<string | null>(null); // null = user has not chosen yet
   const [editing, setEditing] = useState<Product | null>(null);
   const [open, setOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [form, setForm] = useState<FormState>(emptyForm);
 
   const [stockDialog, setStockDialog] = useState<StockDialogState | null>(null);
@@ -183,6 +214,20 @@ export default function ProductsPage({ basePath }: ProductsPageProps) {
     new_selling_price: '',
     note: '',
   });
+
+  // ---------- branches and the branch filter ----------
+  const { data: branchData, isLoading: branchesLoading } = useGetBranchesQuery();
+  // getBranches already returns a plain array (see branchesApi.transformResponse)
+  const branches: BranchOption[] = (Array.isArray(branchData) ? branchData : []) as BranchOption[];
+
+  // Super admin: the chosen branch, else the main branch, else all branches.
+  // Branch users: always their own branch.
+  const defaultBranch = findMainBranch(branches)?.id ?? ALL;
+  const selectedBranch = userBranchId ?? branchFilter ?? defaultBranch;
+  const queryBranchId = selectedBranch === ALL ? undefined : selectedBranch;
+  const selectedBranchName = branches.find((b) => b.id === selectedBranch)?.name;
+  // branch to preselect in the dialogs
+  const workingBranchId = queryBranchId ?? '';
 
   // Wait until the user stops typing before calling the API
   const debouncedSearch = useDebouncedValue(search, 300);
@@ -195,29 +240,32 @@ export default function ProductsPage({ basePath }: ProductsPageProps) {
     setPage(0);
   }
 
-  const { data, isLoading, isFetching, isError, refetch } = useGetProductsQuery({
-    skip: page * PAGE_SIZE,
-    limit: PAGE_SIZE,
-    search: query || undefined,
-    status,
-    low_stock: lowStock || undefined,
-    branch_id: branchId,
-  });
-  const { data: branchData } = useGetBranchesQuery();
-  // getBranches already returns a plain array (see branchesApi.transformResponse)
-  const branches: BranchOption[] = (Array.isArray(branchData) ? branchData : []) as BranchOption[];
+  // The super admin's first request must wait for the branch list, or it would
+  // load "all branches" first and then reload for the main branch.
+  const waitingForBranches = !branchLocked && branchesLoading;
+
+  const { data, isLoading, isFetching, isError, refetch } = useGetProductsQuery(
+    {
+      skip: page * pageSize,
+      limit: pageSize,
+      search: query || undefined,
+      status,
+      low_stock: lowStock || undefined,
+      branch_id: queryBranchId,
+    },
+    { skip: waitingForBranches }
+  );
 
   const [createProduct, { isLoading: creating }] = useCreateProductMutation();
   const [updateProduct, { isLoading: updating }] = useUpdateProductMutation();
   const [setProductActive] = useSetProductActiveMutation();
   const [receiveStock, { isLoading: receiving }] = useReceiveStockMutation();
   const [adjustStock, { isLoading: adjusting }] = useAdjustStockMutation();
+  const [exportProducts, { isLoading: exporting }] = useExportProductsMutation();
 
   const items = data?.items ?? [];
   const total = data?.total ?? 0;
-  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const from = total === 0 ? 0 : page * PAGE_SIZE + 1;
-  const to = Math.min(total, (page + 1) * PAGE_SIZE);
+  const loading = isLoading || waitingForBranches;
   const saving = creating || updating;
   const stockSaving = receiving || adjusting;
   const searching = query !== '';
@@ -244,9 +292,19 @@ export default function ProductsPage({ basePath }: ProductsPageProps) {
     setPage(0);
   };
 
+  const changeBranch = (value: string) => {
+    setBranchFilter(value);
+    setPage(0);
+  };
+
+  const changePageSize = (size: number) => {
+    setPageSize(size);
+    setPage(0);
+  };
+
   const openCreate = () => {
     setEditing(null);
-    setForm({ ...emptyForm, branch_id: branchId ?? '' });
+    setForm({ ...emptyForm, branch_id: workingBranchId });
     setOpen(true);
   };
 
@@ -259,7 +317,7 @@ export default function ProductsPage({ basePath }: ProductsPageProps) {
   const openStock = (mode: 'receive' | 'adjust', p: Product) => {
     setStockDialog({ mode, product: p });
     setStockForm({
-      branch_id: branchId ?? '',
+      branch_id: workingBranchId,
       quantity: '',
       unit_cost: String(p.cost_price),
       new_selling_price: '',
@@ -267,11 +325,13 @@ export default function ProductsPage({ basePath }: ProductsPageProps) {
     });
   };
 
-  const errorMessage = (err: unknown) => {
-    const detail = (err as { data?: { detail?: unknown } })?.data?.detail;
-    if (typeof detail === 'string') return detail;
-    if (Array.isArray(detail) && detail[0]?.msg) return String(detail[0].msg);
-    return 'Something went wrong. Please try again.';
+  const handleExport = async () => {
+    try {
+      // exports the products matching the current status and branch filters
+      await exportProducts({ status, branch_id: queryBranchId }).unwrap();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    }
   };
 
   const submit = async () => {
@@ -302,7 +362,7 @@ export default function ProductsPage({ basePath }: ProductsPageProps) {
     }
 
     const qty = Number(form.initial_quantity);
-    const targetBranch = branchId ?? form.branch_id;
+    const targetBranch = userBranchId ?? form.branch_id;
     if (!editing && qty > 0 && !targetBranch) {
       toast.error('Choose a branch for the opening stock.');
       return;
@@ -399,14 +459,47 @@ export default function ProductsPage({ basePath }: ProductsPageProps) {
           <p className="text-sm text-muted-foreground">
             {searching ? `${total} ${total === 1 ? 'match' : 'matches'} for "${query}"` : `${total} products`}
             {lowStock && ' (low stock only)'}
+            {' · '}
+            {selectedBranch === ALL ? 'Stock in all branches' : `Stock in ${selectedBranchName ?? 'this branch'}`}
           </p>
         </div>
-        <Button onClick={openCreate} className="bg-orange-600 hover:bg-orange-700">
-          <Plus className="mr-2 h-4 w-4" /> Add product
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" onClick={handleExport} disabled={exporting}>
+            <Download className="mr-2 h-4 w-4" /> {exporting ? 'Exporting...' : 'Export'}
+          </Button>
+          <Button variant="outline" onClick={() => setImportOpen(true)}>
+            <Upload className="mr-2 h-4 w-4" /> Import
+          </Button>
+          <Button onClick={openCreate} className="bg-orange-600 hover:bg-orange-700">
+            <Plus className="mr-2 h-4 w-4" /> Add product
+          </Button>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
+        {/* Only the super admin can switch branches */}
+        {!branchLocked && (
+          <div className="flex items-center gap-2">
+            <Label htmlFor="branch-filter" className="text-sm text-zinc-600">
+              Branch
+            </Label>
+            <select
+              id="branch-filter"
+              value={selectedBranch}
+              onChange={(e) => changeBranch(e.target.value)}
+              disabled={branchesLoading}
+              className="h-9 rounded-md border bg-white px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400 disabled:cursor-not-allowed disabled:bg-zinc-50"
+            >
+              <option value={ALL}>All branches</option>
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
         <div className="relative w-full max-w-sm">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
           <Input
@@ -458,7 +551,7 @@ export default function ProductsPage({ basePath }: ProductsPageProps) {
                 Try again
               </Button>
             </div>
-          ) : isLoading ? (
+          ) : loading ? (
             <div className="space-y-2 p-4">
               {Array.from({ length: 6 }).map((_, i) => (
                 <Skeleton key={i} className="h-10 w-full" />
@@ -590,29 +683,14 @@ export default function ProductsPage({ basePath }: ProductsPageProps) {
       </Card>
 
       {total > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm text-muted-foreground">
-            Showing {from}-{to} of {total}
-          </p>
-          {pageCount > 1 && (
-            <div className="flex items-center gap-2">
-              <span className="text-sm text-muted-foreground">
-                Page {page + 1} of {pageCount}
-              </span>
-              <Button variant="outline" size="sm" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>
-                Previous
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={page + 1 >= pageCount}
-                onClick={() => setPage((p) => p + 1)}
-              >
-                Next
-              </Button>
-            </div>
-          )}
-        </div>
+        <Pagination
+          page={page}
+          pageSize={pageSize}
+          total={total}
+          pageSizes={PAGE_SIZES}
+          onPageChange={setPage}
+          onPageSizeChange={changePageSize}
+        />
       )}
 
       {/* ---------- Add / edit product ---------- */}
@@ -714,7 +792,7 @@ export default function ProductsPage({ basePath }: ProductsPageProps) {
                 <Label htmlFor="branch">Branch for opening stock</Label>
                 <BranchSelect
                   id="branch"
-                  value={branchId ?? form.branch_id}
+                  value={userBranchId ?? form.branch_id}
                   onChange={(v) => setForm((f) => ({ ...f, branch_id: v }))}
                   branches={branches}
                   disabled={branchLocked}
@@ -820,6 +898,14 @@ export default function ProductsPage({ basePath }: ProductsPageProps) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* ---------- Import products from Excel ---------- */}
+      <ImportProductsDialog
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        branches={branches}
+        lockedBranchId={userBranchId}
+      />
     </div>
   );
 }

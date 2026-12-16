@@ -9,18 +9,20 @@ activate, deactivate, delete) are super admin only.
 """
 import uuid
 from typing import Literal, Optional
-from fastapi import APIRouter, Depends, Query, status,File, UploadFile
+from fastapi import APIRouter, Depends, Query, status,File, Form,Response,UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.crud.branch_scope import resolve_branch_scope
 from app.core.dependencies import get_current_user,require_super_admin,require_admin
 from app.core.device import get_device_info
 from app.core.db import get_db
-from app.crud import products as crud
-from app.core.exceptions import NotFoundError
+from app.crud import products as crud,product_import as import_crud
+from app.core.exceptions import NotFoundError,BadRequestError
 from app.models.users import UserModel
 from app.schemas.products import ImageUploaded, ProductCreate, ProductList, ProductRead, ProductUpdate
-from app.services import images
+from app.services import images,product_excel as excel
+from app.schemas.product_import import ImportResult
+
 
 router = APIRouter(prefix="", tags=["products"])
 
@@ -95,6 +97,67 @@ async def get_product_by_barcode(
     if not product:
         raise NotFoundError("Product not found", code="product_not_found")
     return product
+
+
+
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+MAX_UPLOAD = 5 * 1024 * 1024
+
+
+def _xlsx(data: bytes, filename: str) -> Response:
+    return Response(
+        content=data, media_type=XLSX,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/import-template")
+async def import_template(_: UserModel = Depends(get_current_user)):
+    return _xlsx(excel.build_template(), "products-template.xlsx")
+
+
+@router.get("/export")
+async def export_products(
+    status_: str = Query("active", alias="status", pattern="^(active|inactive|all)$"),
+    branch_id: Optional[uuid.UUID] = None,
+    db: AsyncSession = Depends(get_db),
+    actor: UserModel = Depends(get_current_user),
+):
+    """Stock column = this branch only when branch_id is given, otherwise all branches."""
+    if getattr(actor, "branch_id", None):
+        branch_id = actor.branch_id                      # branch users only see their branch
+    is_active = {"active": True, "inactive": False, "all": None}[status_]
+    rows = await import_crud.export_rows(db, branch_id=branch_id, is_active=is_active)
+    return _xlsx(excel.build_export(rows), "products.xlsx")
+
+
+@router.post("/import", response_model=ImportResult)
+async def import_products(
+    file: UploadFile = File(...),
+    dry_run: bool = Form(True),                          # true = only check, save nothing
+    branch_id: Optional[uuid.UUID] = Form(None),         # branch that receives the opening stock
+    db: AsyncSession = Depends(get_db),
+    actor: UserModel = Depends(get_current_user),
+    device: dict = Depends(get_device_info),
+):
+    if not (file.filename or "").lower().endswith(".xlsx"):
+        raise BadRequestError("Upload an .xlsx file", code="invalid_excel")
+    content = await file.read(MAX_UPLOAD + 1)
+    if len(content) > MAX_UPLOAD:
+        raise BadRequestError("File is too large (max 5 MB)", code="file_too_large")
+
+    try:
+        parsed = excel.parse_workbook(content)
+    except excel.ExcelFileError as exc:
+        raise BadRequestError(str(exc), code="invalid_excel")
+
+    if getattr(actor, "branch_id", None):
+        branch_id = actor.branch_id                      # branch users import into their own branch
+    return await import_crud.run_import(
+        db, parsed, branch_id=branch_id, dry_run=dry_run, actor=actor, device=device
+    )
+
+
 
 
 @router.get("/{product_id}", response_model=ProductRead)

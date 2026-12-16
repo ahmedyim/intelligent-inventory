@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
-  Ban, Banknote, Clock, Coins, Hourglass,
-  PiggyBank, Receipt, RotateCcw, Search,
+  Ban, Banknote, Clock, Coins, Download, Hourglass,
+  PiggyBank, Receipt, RotateCcw, Search, Upload,
   Wallet, Plus
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -25,7 +25,10 @@ import type { SalesPeriod } from '@/types';
 import { PaymentStatusBadge, SaleStatusBadge } from './SaleBadges';
 import { useGetSalesOverviewQuery } from './salesApi';
 import { useSalesFilters } from './useSalesFilters';
-
+import { toast } from 'sonner';
+import { errorMessage } from '@/lib/api-error';
+import ImportSalesDialog from './ImportSalesDialog';
+import { useExportSalesMutation } from './salesExcelApi';
 const PAGE_SIZE = 20;
 
 const PERIOD_CHIPS: { value: SalesPeriod; label: string }[] = [
@@ -85,6 +88,8 @@ export default function SalesPage({ basePath: basePathProp }: Props) {
 
   // Search: type freely, update the URL (and the request) 300 ms after the last key
   const [qInput, setQInput] = useState(filters.q);
+  const [importOpen, setImportOpen] = useState(false);
+  const [exportSales, { isLoading: exporting }] = useExportSalesMutation();
   const debouncedQ = useDebouncedValue(qInput, 300);
   useEffect(() => {
     if (debouncedQ.trim() !== filters.q) update({ q: debouncedQ.trim() });
@@ -109,6 +114,24 @@ export default function SalesPage({ basePath: basePathProp }: Props) {
     // no branch on the account: the API would answer 403, so do not ask
     { refetchOnMountOrArgChange: true, skip: missingBranch }
   );
+
+  const handleExport = async () => {
+    try {
+      await exportSales({
+        // the window the page is showing, so the file matches what you see
+        date_from: data?.window_start ?? (filters.from || undefined),
+        date_to: data?.window_end ?? (filters.to || undefined),
+        branch_id: lockedBranchId ?? (filters.branch || undefined),
+        status: filters.status || undefined,
+        payment_status: filters.pay || undefined,
+        payment_method: filters.method || undefined,
+        created_by: filters.staff || undefined,
+        search: filters.q || undefined,
+      }).unwrap();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    }
+  };
 
   const { data: users } = useGetUsersQuery({ limit: 200 });
   const { data: branches = [] } = useGetBranchesQuery();
@@ -158,11 +181,21 @@ export default function SalesPage({ basePath: basePathProp }: Props) {
         title="Sales"
         description={`${formatRange(data?.window_start, data?.window_end)} - ${total} ${total === 1 ? 'sale' : 'sales'} in the list`}
         action={
-          <Button asChild className="bg-orange-600 hover:bg-orange-700">
-            <Link to={`${basePath}/new`}>
-              <Plus className="mr-2 h-4 w-4" /> New sale
-            </Link>
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" onClick={handleExport} disabled={exporting}>
+              <Download className="mr-2 h-4 w-4" /> {exporting ? 'Exporting...' : 'Export'}
+            </Button>
+            {isSuperAdmin && (
+              <Button variant="outline" onClick={() => setImportOpen(true)}>
+                <Upload className="mr-2 h-4 w-4" /> Import
+              </Button>
+            )}
+            <Button asChild className="bg-orange-600 hover:bg-orange-700">
+              <Link to={`${basePath}/new`}>
+                <Plus className="mr-2 h-4 w-4" /> New sale
+              </Link>
+            </Button>
+          </div>
         }
       />
 
@@ -462,6 +495,16 @@ export default function SalesPage({ basePath: basePathProp }: Props) {
             </div>
           )}
         </>
+      )}
+
+      {isSuperAdmin && (
+        <ImportSalesDialog
+          open={importOpen}
+          onOpenChange={setImportOpen}
+          branches={branches}
+          defaultBranchId={filters.branch || undefined}
+          onImported={() => refetch()}
+        />
       )}
     </div>
   );

@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from typing import Optional
 
-from fastapi import APIRouter, Body, Depends, Query, status
+from fastapi import APIRouter, Body, Depends, Query, status,File, Form, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
@@ -17,7 +17,9 @@ from app.models.users import UserModel
 from app.schemas.sales import (
     SaleCreate, SaleDetail, SaleList, SaleRead, SalesOverview, SalesPeriod, SaleVoid,
 )
-
+from app.crud import sales_excel as excel_crud
+from app.schemas.sales_import import SaleImportResult
+from app.services import sales_excel as sales_xlsx
 from app.schemas.seller import MySalesOverview, SaleCreated, SaleReceipt, SaleRefund
 
 
@@ -142,6 +144,71 @@ async def my_sales(
         db, actor, period=period, date_from=date_from, date_to=date_to, status=status_,
         payment_status=payment_status, payment_method=payment_method, search=search,
         skip=skip, limit=limit,
+    )
+
+
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+MAX_UPLOAD = 5 * 1024 * 1024
+
+
+def _xlsx(data: bytes, filename: str) -> Response:
+    return Response(content=data, media_type=XLSX,
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.get("/export")
+async def export_sales(
+    date_from: Optional[str] = None,           # the window the page shows
+    date_to: Optional[str] = None,
+    branch_id: Optional[uuid.UUID] = None,
+    status_: Optional[SaleStatus] = Query(None, alias="status"),
+    payment_status: Optional[PaymentStatus] = None,
+    payment_method: Optional[str] = None,
+    created_by: Optional[uuid.UUID] = None,
+    search: Optional[str] = None,
+    db: AsyncSession = Depends(get_db),
+    actor: UserModel = Depends(get_current_user),
+):
+    """Same filters as the sales list. Sheets: Sales (one row per sale) and Items (one row per line)."""
+    if getattr(actor, "branch_id", None):
+        branch_id = actor.branch_id                      # branch users only get their own branch
+    start, end = excel_crud.parse_range(date_from, date_to)
+    sales, items = await excel_crud.export_data(
+        db, branch_id=branch_id, start=start, end=end, status=status_,
+        payment_status=payment_status, method=payment_method,
+        created_by=created_by, search=search,
+    )
+    return _xlsx(sales_xlsx.build_sales_export(sales, items), "sales.xlsx")
+
+
+@router.get("/import-template")
+async def sales_import_template(_: UserModel = Depends(get_current_user)):
+    return _xlsx(sales_xlsx.build_sales_template(), "sales-template.xlsx")
+
+
+@router.post("/import", response_model=SaleImportResult)
+async def import_sales(
+    file: UploadFile = File(...),
+    dry_run: bool = Form(True),                          # true = only check, save nothing
+    branch_id: uuid.UUID = Form(...),
+    db: AsyncSession = Depends(get_db),
+    actor: UserModel = Depends(get_current_user),        # restrict to the super admin
+    device: dict = Depends(get_device_info),
+):
+    """HISTORY ONLY: creates the sales with their original date and payments. Stock is NOT changed."""
+    if getattr(actor, "branch_id", None):
+        raise ForbiddenError("Only a super admin can import sales history", code="forbidden")
+    if not (file.filename or "").lower().endswith(".xlsx"):
+        raise BadRequestError("Upload an .xlsx file", code="invalid_excel")
+    content = await file.read(MAX_UPLOAD + 1)
+    if len(content) > MAX_UPLOAD:
+        raise BadRequestError("File is too large (max 5 MB)", code="file_too_large")
+    try:
+        lines = sales_xlsx.parse_sales_workbook(content)
+    except sales_xlsx.ExcelFileError as exc:
+        raise BadRequestError(str(exc), code="invalid_excel")
+    return await excel_crud.run_sales_import(
+        db, lines, branch_id=branch_id, dry_run=dry_run, actor=actor, device=device
     )
 
 

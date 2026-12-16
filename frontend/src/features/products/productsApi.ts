@@ -1,5 +1,12 @@
 import { baseApi } from '@/app/baseApi';
-import type { Product, ProductCreate, ProductList, ProductUpdate } from '@/types';
+import { saveBlob } from '@/lib/download';
+import type {
+  ImportResult,
+  Product,
+  ProductCreate,
+  ProductList,
+  ProductUpdate,
+} from '@/types';
 
 export type ProductStatusFilter = 'active' | 'inactive' | 'all';
 
@@ -72,6 +79,47 @@ export const productsApi = baseApi.injectEndpoints({
         summaryTag,
       ],
     }),
+
+    // ---------- Excel import / export ----------
+
+    // dryRun = true only checks the file and saves nothing, so nothing is invalidated
+    importProducts: build.mutation<ImportResult, { file: File; dryRun: boolean; branchId?: string }>({
+      query: ({ file, dryRun, branchId }) => {
+        const body = new FormData();
+        body.append('file', file);
+        body.append('dry_run', String(dryRun));
+        if (branchId) body.append('branch_id', branchId);
+        return { url: '/products/import', method: 'POST', body };
+      },
+      // a real import creates products and opening stock
+      invalidatesTags: (_r, _e, arg) => (arg.dryRun ? [] : [listTag, stockListTag, summaryTag]),
+    }),
+
+    downloadProductTemplate: build.mutation<null, void>({
+      async queryFn(_arg, _api, _extra, baseQuery) {
+        const res = await baseQuery({
+          url: '/products/import-template',
+          responseHandler: (r) => r.blob(),
+        });
+        if (res.error) return { error: res.error };
+        saveBlob(res.data as Blob, 'products-template.xlsx');
+        return { data: null };
+      },
+    }),
+
+    exportProducts: build.mutation<null, { status: ProductStatusFilter; branch_id?: string }>({
+      async queryFn(arg, _api, _extra, baseQuery) {
+        const params = new URLSearchParams({ status: arg.status });
+        if (arg.branch_id) params.set('branch_id', arg.branch_id);
+        const res = await baseQuery({
+          url: `/products/export?${params}`,
+          responseHandler: (r) => r.blob(),
+        });
+        if (res.error) return { error: res.error };
+        saveBlob(res.data as Blob, 'products.xlsx');
+        return { data: null };
+      },
+    }),
   }),
 });
 
@@ -99,4 +147,7 @@ export const {
   useSetProductActiveMutation,
   useReceiveStockMutation,
   useAdjustStockMutation,
+  useImportProductsMutation,
+  useDownloadProductTemplateMutation,
+  useExportProductsMutation,
 } = productsApi;

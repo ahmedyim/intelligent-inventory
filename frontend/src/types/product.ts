@@ -49,3 +49,21 @@ export interface ProductCreate {
 export type ProductUpdate = Partial<Omit<ProductCreate, 'initial_stock' | 'cost_price'>> & {
   is_active?: boolean;
 };
+
+
+export interface ImportRowResult {
+  row: number;
+  sku: string | null;
+  name: string | null;
+  status: 'ok' | 'created' | 'skipped' | 'error';
+  message: string | null;
+}
+
+export interface ImportResult {
+  dry_run: boolean;
+  total_rows: number;
+  created: number; // dry run: how many WOULD be created
+  skipped: number;
+  errors: number;
+  rows: ImportRowResult[];
+}

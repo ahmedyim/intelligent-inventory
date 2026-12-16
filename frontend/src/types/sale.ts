@@ -124,3 +124,22 @@ export interface SalesQuery {
   skip?: number;
   limit?: number;
 }
+
+
+export interface SaleImportRow {
+  row: number;
+  sale_number: string | null;
+  lines: number;
+  total: number | null;
+  status: 'ok' | 'created' | 'skipped' | 'error';
+  message: string | null;
+}
+
+export interface SaleImportResult {
+  dry_run: boolean;
+  total_sales: number;
+  created: number; // dry run: how many WOULD be created
+  skipped: number;
+  errors: number;
+  rows: SaleImportRow[];
+}
