@@ -16,18 +16,26 @@ export const salesApi = baseApi.injectEndpoints({
     }),
 
     // Voiding returns stock and refunds money, so the sales list, dashboard and stock all change
-    voidSale: build.mutation<unknown, { id: string; reason?: string }>({
-      query: ({ id, reason }) => ({ url: `/sales/${id}/void`, method: 'POST', body: { reason: reason || null } }),
-      invalidatesTags: (_r, _e, { id }) => [
-        { type: 'Sale', id },
-        listTag,
-        { type: 'Report', id: 'SUMMARY' },
-        { type: 'Report', id: 'TREND' },
-        { type: 'Report', id: 'BRANCH' },
-        { type: 'Stock', id: 'LIST' },
-        { type: 'Product', id: 'LIST' },
-      ],
-    }),
+   voidSale: build.mutation<unknown, { id: string; customerId?: string | null; reason?: string }>({
+  query: ({ id, reason }) => ({ url: `/sales/${id}/void`, method: 'POST', body: { reason: reason || null } }),
+  invalidatesTags: (_r, _e, { id, customerId }) => [
+    { type: 'Sale', id },
+    listTag,
+    { type: 'Report', id: 'SUMMARY' },
+    { type: 'Report', id: 'TREND' },
+    { type: 'Report', id: 'BRANCH' },
+    { type: 'Stock', id: 'LIST' },
+    { type: 'Product', id: 'LIST' },
+    ...(customerId
+      ? [
+          { type: 'Customer' as const, id: customerId },
+          { type: 'Customer' as const, id: `${customerId}-sales` },
+          { type: 'Customer' as const, id: `${customerId}-statement` },
+          { type: 'Customer' as const, id: 'SUMMARY' },
+        ]
+      : []),
+  ],
+}),
   }),
 });
 

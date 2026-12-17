@@ -10,3 +10,4 @@ export * from './pos'
 export * from './seller'
 export * from './forecast';
 export * from './public';
+export * from './customers';

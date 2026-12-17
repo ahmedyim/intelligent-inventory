@@ -13,6 +13,15 @@ export interface ContactInput {
   message: string;
 }
 
+export interface TrendPoint {
+  label: string; // e.g. "Mon" or "17 Dec"
+  value: number; // sales total for that day
+}
+
+export interface SalesTrend {
+  points: TrendPoint[]; // oldest first, one per day, zero-sales days included
+}
+
 export const publicApi = baseApi.injectEndpoints({
   endpoints: (build) => ({
     sendContact: build.mutation<void, ContactInput>({
@@ -21,6 +30,11 @@ export const publicApi = baseApi.injectEndpoints({
 
     getPublicStats: build.query<PublicStats, void>({
       query: () => '/public/stats',
+      keepUnusedDataFor: 300,
+    }),
+
+    getPublicSalesTrend: build.query<SalesTrend, { days?: number } | void>({
+      query: (params) => ({ url: '/public/sales-trend', params: { days: 7, ...params } }),
       keepUnusedDataFor: 300,
     }),
 
@@ -44,6 +58,7 @@ export const publicApi = baseApi.injectEndpoints({
 export const {
   useSendContactMutation,
   useGetPublicStatsQuery,
+  useGetPublicSalesTrendQuery,
   useGetPublicBranchesQuery,
   useGetPublicCategoriesQuery,
   useGetPublicProductsQuery,
