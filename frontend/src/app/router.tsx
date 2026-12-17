@@ -6,6 +6,10 @@ import PublicLayout from '@/layouts/PublicLayout';
 import SuperAdminLayout from '@/layouts/SuperAdminLayout';
 import BranchAdminLayout from '@/layouts/BranchAdminLayout';
 
+import CustomersPage from '@/features/customers/CustomersPage';
+import CustomerDetailPage from '@/features/customers/CustomerDetailPage';
+
+
 import Home from '@/pages/public/Home';
 import About from '@/pages/public/About';
 import Contact from '@/pages/public/Contact';
@@ -94,6 +98,8 @@ export const router = createBrowserRouter([
           { path: 'sales', element: <SalesPage basePath={'/super-admin/sales'} /> },
           { path: 'sales/:saleId', element: <SaleDetailPage /> },
           { path: 'sales/new', element: <PosPage /> },
+          { path: "customers", element: <CustomersPage /> },
+          { path: "customers/:id", element: <CustomerDetailPage /> },
           { path: 'reports', element: <Reports /> },
           { path: 'reorder', element: <Forecast /> },
         ],
@@ -121,6 +127,8 @@ export const router = createBrowserRouter([
           { path: 'sales/:saleId', element: <SaleDetailPage /> },
           { path: 'sales/new', element: <PosPage /> },
           { path: 'sellers', element: <BranchSellers /> },
+          { path: "customers", element: <CustomersPage /> },
+          { path: "customers/:id", element: <CustomerDetailPage /> },
           { path: 'reports', element: <BranchReports /> },
           { path: 'reorder', element: <ForecastPage /> },
         ],

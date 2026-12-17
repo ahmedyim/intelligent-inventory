@@ -24,6 +24,7 @@ const groups: NavGroup[] = [
   },
 
   { label: 'Team', items: [{ to: '/branch-admin/sellers', label: 'Sellers', icon: Users }] },
+  { label: 'Customers', to: '/branch-admin/customers', icon: Users },
 ];
 
 export default function BranchAdminLayout() {

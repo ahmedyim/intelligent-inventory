@@ -23,6 +23,8 @@ const groups: NavGroup[] = [
       { to: '/super-admin/branches', label: 'Branches', icon: Store },
       { to: '/super-admin/branch-admins', label: 'Branch Admins', icon: Users },
       { to: '/super-admin/staff', label: 'Staff', icon: Users },
+      { label: 'Customers', to: '/super-admin/customers', icon: Users },
+
       { to: '/super-admin/products', label: 'Products', icon: Package },
       { to: '/super-admin/inventories', label: 'Inventories', icon: Package },
       { to: '/super-admin/payment-methods', label: 'Payment Methods', icon: CreditCard },

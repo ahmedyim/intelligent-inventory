@@ -289,13 +289,14 @@ export default function SaleDetailPage() {
         </div>
       </div>
 
-      <VoidSaleDialog
-        open={voidOpen}
-        onOpenChange={setVoidOpen}
-        saleId={sale.id}
-        saleNumber={sale.sale_number}
-        paid={sale.amount_paid}
-      />
+     <VoidSaleDialog
+    open={voidOpen}
+    onOpenChange={setVoidOpen}
+    saleId={sale.id}
+    customerId={sale.customer_id ?? null}
+    saleNumber={sale.sale_number}
+    paid={sale.amount_paid}
+/>
     </div>
   );
 }
