@@ -15,10 +15,9 @@ import { getErrorMessage } from '@/lib/errors';
 import { formatMoney } from '@/lib/format';
 import { ROLE_HOME } from '@/lib/roles';
 import { cn } from '@/lib/utils';
-import type { CustomerListItem, PosStockItem } from '@/types';
+import type { PosStockItem } from '@/types';
 import CartPanel from './CartPanel';
 import CustomerPicker from './CustomerPicker';
-import { canBuyOnCredit, creditLeft, toCreditInfo, type CreditInfo } from './creditRules';
 import {
     useCreateSaleMutation,
     useGetPaymentMethodsQuery,
@@ -81,12 +80,10 @@ export default function PosPage() {
     const today = new Date().toLocaleDateString('en-CA');
     const unpaid = plan.balance;
 
-    // Normalize the draft customer so credit fields are read correctly
-    // whether the API sends snake_case or camelCase
-    const customer = useMemo<CreditInfo | null>(
-        () => (draft.customer ? toCreditInfo(draft.customer as unknown as CustomerListItem) : null),
-        [draft.customer]
-    );
+    // draft.customer is a CustomerPick: { id, name, phone, creditLimit }
+    const customer = draft.customer ?? null;
+    const creditLimit = customer?.creditLimit ?? 0;
+    const canBuyOnCredit = !!customer && creditLimit > 0;
 
     const blocker: string | null =
         draft.lines.length === 0
@@ -96,14 +93,14 @@ export default function PosPage() {
                     ? null
                     : !customer
                         ? 'Walk-in customers pay in full. Take the full amount, or choose a customer who can buy on credit.'
-                        : !canBuyOnCredit(customer)
+                        : !canBuyOnCredit
                             ? `${customer.name} cannot buy on credit. Take the full amount.`
                             : !draft.dueDate
                                 ? 'Set a due date for the unpaid balance.'
                                 : draft.dueDate < today
                                     ? 'The due date cannot be in the past.'
-                                    : unpaid > creditLeft(customer)
-                                        ? `${customer.name} has ${formatMoney(creditLeft(customer))} of credit left. Lower the unpaid amount.`
+                                    : unpaid > creditLimit
+                                        ? `${customer.name} can owe up to ${formatMoney(creditLimit)} on credit. Lower the unpaid amount.`
                                         : null));
 
     const count = draft.lines.reduce((n, l) => n + l.qty, 0);
@@ -195,7 +192,7 @@ export default function PosPage() {
         return (
             <div className="space-y-4">
                 <PageHeader title="New sale" />
-                <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+                <div role="alert" className="rounded-lg border border-warning/40 bg-warning/10 p-4 text-sm text-warning">
                     Your account is not assigned to a branch yet, so you cannot sell. Ask a super admin to assign you to a branch.
                 </div>
             </div>
@@ -209,10 +206,7 @@ export default function PosPage() {
     );
 
     const customerBlock = (
-        <CustomerPicker
-            selected={customer}
-            onSelect={draft.setCustomer}
-        />
+        <CustomerPicker value={draft.customer} onChange={draft.setCustomer} />
     );
 
     return (
@@ -245,17 +239,21 @@ export default function PosPage() {
             {/* Full-page cart view */}
             {inCartView && (
                 <div className="mx-auto w-full max-w-3xl space-y-3">
-                    <Button variant="ghost" className="-ml-2" onClick={() => setView('products')}>
+                    <Button
+                        variant="ghost"
+                        className="-ml-2 text-muted-foreground hover:bg-accent/10 hover:text-accent"
+                        onClick={() => setView('products')}
+                    >
                         <ArrowLeft className="mr-2 h-4 w-4" /> Back to products
                     </Button>
                     <Card className="flex h-[calc(100dvh-10rem)] min-h-[36rem] flex-col gap-0 overflow-hidden py-0">
                         <div className="flex items-center justify-between border-b p-4">
-                            <h2 className="text-base font-semibold">Cart</h2>
+                            <h2 className="text-base font-semibold text-primary">Cart</h2>
                             <span className="text-sm text-muted-foreground">
                                 {count} {count === 1 ? 'item' : 'items'}
                             </span>
                         </div>
-                        {customerBlock}
+                        <div className="border-b p-3">{customerBlock}</div>
                         {cartPanel}
                     </Card>
                 </div>
@@ -267,7 +265,7 @@ export default function PosPage() {
                     {/* Products */}
                     <section className="min-w-0 space-y-3">
                         <div className="relative">
-                            <ScanBarcode className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-zinc-400" />
+                            <ScanBarcode className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-muted-foreground" />
                             <Input
                                 type="search"
                                 autoFocus={focusOnLoad}
@@ -280,17 +278,17 @@ export default function PosPage() {
                                 }}
                                 onKeyDown={onSearchKeyDown}
                                 disabled={!branchId}
-                                className="h-11 pl-10 text-base"
+                                className="h-11 pl-10 text-base focus-visible:ring-accent"
                             />
                         </div>
                         <p className="text-xs text-muted-foreground">Press Enter after typing or scanning a barcode to add it.</p>
 
                         {!branchId ? (
-                            <p className="rounded-lg border bg-white p-8 text-center text-sm text-muted-foreground">
+                            <p className="rounded-lg border bg-card p-8 text-center text-sm text-muted-foreground">
                                 Choose a branch to start selling.
                             </p>
                         ) : isError ? (
-                            <div className="rounded-lg border bg-white p-6 text-center">
+                            <div className="rounded-lg border bg-card p-6 text-center">
                                 <p className="mb-3 text-sm text-muted-foreground">Could not load the products.</p>
                                 <Button variant="outline" onClick={() => refetch()}>
                                     Try again
@@ -303,7 +301,7 @@ export default function PosPage() {
                                 ))}
                             </div>
                         ) : items.length === 0 ? (
-                            <p className="rounded-lg border bg-white p-8 text-center text-sm text-muted-foreground">
+                            <p className="rounded-lg border bg-card p-8 text-center text-sm text-muted-foreground">
                                 {term ? `No product in this branch matches "${term}".` : 'This branch has no products in stock records yet.'}
                             </p>
                         ) : (
@@ -321,28 +319,30 @@ export default function PosPage() {
                                                 disabled={out}
                                                 onClick={() => addToCart(item)}
                                                 className={cn(
-                                                    'flex flex-col gap-2 rounded-xl border bg-white p-3 text-left transition hover:border-orange-300 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400 disabled:cursor-not-allowed disabled:opacity-50',
-                                                    qty > 0 && 'border-orange-400 ring-1 ring-orange-200'
+                                                    'flex flex-col gap-2 rounded-xl border bg-card p-3 text-left transition hover:border-accent hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50',
+                                                    qty > 0 && 'border-accent ring-1 ring-accent/40'
                                                 )}
                                             >
                                                 <div className="relative">
                                                     <ProductImage src={p.image_url} alt={p.name} className="aspect-square w-full" />
                                                     {qty > 0 && (
-                                                        <span className="absolute right-1.5 top-1.5 rounded-full bg-orange-600 px-2 py-0.5 text-xs font-semibold text-white">
+                                                        <span className="absolute right-1.5 top-1.5 rounded-full bg-accent px-2 py-0.5 text-xs font-semibold text-on-accent">
                                                             {qty}
                                                         </span>
                                                     )}
                                                 </div>
                                                 <div className="min-w-0">
-                                                    <p className="line-clamp-2 text-sm font-medium">{p.name}</p>
+                                                    <p className="line-clamp-2 text-sm font-medium text-primary">{p.name}</p>
                                                     <p className="font-mono text-xs text-muted-foreground">{p.sku}</p>
                                                 </div>
                                                 <div className="mt-auto flex items-end justify-between gap-2">
-                                                    <span className="text-sm font-semibold tabular-nums">{formatMoney(Number(p.selling_price))}</span>
+                                                    <span className="text-sm font-semibold tabular-nums text-primary">
+                                                        {formatMoney(Number(p.selling_price))}
+                                                    </span>
                                                     <span
                                                         className={cn(
                                                             'text-xs',
-                                                            out ? 'font-medium text-red-600' : low ? 'text-amber-700' : 'text-muted-foreground'
+                                                            out ? 'font-medium text-destructive' : low ? 'text-warning' : 'text-muted-foreground'
                                                         )}
                                                     >
                                                         {out ? 'Out of stock' : `${item.quantity} left`}
@@ -367,7 +367,7 @@ export default function PosPage() {
                     <aside className="hidden min-w-0 lg:sticky lg:top-20 lg:block lg:self-start">
                         <Card className="flex h-[calc(100dvh-6rem)] min-h-[32rem] flex-col gap-0 overflow-hidden py-0">
                             <div className="flex items-center justify-between gap-2 border-b p-4">
-                                <h2 className="text-base font-semibold">Cart</h2>
+                                <h2 className="text-base font-semibold text-primary">Cart</h2>
                                 <div className="flex items-center gap-2">
                                     <span className="text-sm text-muted-foreground">
                                         {count} {count === 1 ? 'item' : 'items'}
@@ -375,7 +375,7 @@ export default function PosPage() {
                                     <Button
                                         variant="ghost"
                                         size="icon"
-                                        className="h-8 w-8"
+                                        className="h-8 w-8 text-muted-foreground hover:bg-accent/10 hover:text-accent"
                                         aria-label="Open cart full page"
                                         title="Open cart full page"
                                         onClick={() => setView('cart')}
@@ -384,7 +384,7 @@ export default function PosPage() {
                                     </Button>
                                 </div>
                             </div>
-                            {customerBlock}
+                            <div className="border-b p-3">{customerBlock}</div>
                             {cartPanel}
                         </Card>
                     </aside>
@@ -394,11 +394,11 @@ export default function PosPage() {
             {/* Smaller screens: a bar that opens the cart full page */}
             {!inCartView && draft.lines.length > 0 && (
                 <div
-                    className="fixed inset-x-0 z-20 border-t bg-white p-3 shadow-lg lg:hidden"
+                    className="fixed inset-x-0 z-20 border-t border-border bg-header-bg p-3 shadow-lg lg:hidden"
                     style={{ bottom: 'calc(4rem + env(safe-area-inset-bottom))' }}
                 >
                     <Button
-                        className="h-12 w-full justify-between bg-orange-600 text-base hover:bg-orange-700"
+                        className="h-12 w-full justify-between bg-accent text-base text-on-accent hover:bg-accent-hover"
                         onClick={() => setView('cart')}
                     >
                         <span className="flex items-center gap-2">
