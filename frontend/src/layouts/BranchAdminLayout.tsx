@@ -20,11 +20,12 @@ const groups: NavGroup[] = [
       { to: '/branch-admin/sales', label: 'Sales', icon: ShoppingCart },
       { to: '/branch-admin/reports', label: 'Reports', icon: BarChart3 },
       { to: '/branch-admin/reorder', label: 'Reorder', icon: TrendingUp },
+  { label: 'Customers', to: '/branch-admin/customers', icon: Users },
+
     ],
   },
 
   { label: 'Team', items: [{ to: '/branch-admin/sellers', label: 'Sellers', icon: Users }] },
-  { label: 'Customers', to: '/branch-admin/customers', icon: Users },
 ];
 
 export default function BranchAdminLayout() {
